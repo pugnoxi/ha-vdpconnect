@@ -48,6 +48,16 @@ from .vdpsip import Account
 _LOGGER = logging.getLogger(__name__)
 
 
+def _clean(value: str | None) -> str | None:
+    """Drop obviously-bad diagnostic strings (shell echo, overlong, metachars)."""
+    if not value:
+        return None
+    value = value.strip()
+    if not value or len(value) > 80 or any(c in value for c in ";|`$"):
+        return None
+    return value
+
+
 class VdpHub:
     """Owns the per-entry connections and exposes high-level actions."""
 
@@ -126,8 +136,8 @@ class VdpHub:
             identifiers={(DOMAIN, self.entry.entry_id)},
             name=self.entry.title,
             manufacturer=MANUFACTURER,
-            model=self.info.get("hardware") or MODEL,
-            sw_version=self.info.get("kernel"),
+            model=_clean(self.info.get("hardware")) or MODEL,
+            sw_version=_clean(self.info.get("kernel")),
             configuration_url=f"http://{self.host}",
         )
 

@@ -25,6 +25,13 @@ class TelnetError(Exception):
     """Raised when the Telnet exchange fails."""
 
 
+# Completion marker. run_command() appends it via a shell variable so the
+# device's command echo contains only "VDPDONE_$vdpd" — never the literal
+# token — and therefore can't be mistaken for the command having finished.
+_DONE_TOKEN = "VDPDONE_OK"
+_DONE_APPEND = '; vdpd=OK; echo "VDPDONE_$vdpd"'
+
+
 def printf_octal(data: bytes) -> str:
     """Return a busybox-printf argument emitting exactly these bytes (\\ooo)."""
     return "".join(f"\\{b:03o}" for b in data)
@@ -38,7 +45,7 @@ def build_open_command(engage: bytes, unlock: bytes, device: str, delay: float) 
     return (
         f"printf '{eng}' > {device}; sleep {d}; "
         f"printf '{unl}' > {device}; sleep 1; "
-        f"printf '{unl}' > {device}; echo DOOR_TRIGGERED"
+        f"printf '{unl}' > {device}"
     )
 
 
@@ -149,8 +156,11 @@ class MonitorTelnet:
         try:
             await self._login(session)
             session.reset()
-            await session.send_line(command)
-            out = await session.expect(["DOOR_TRIGGERED", "___DONE___"], read_timeout)
+            # Append the completion marker; wait for it to appear in the real
+            # output (not the echo) before closing, so a command with internal
+            # sleeps always runs to the end.
+            await session.send_line(command + _DONE_APPEND)
+            out = await session.expect([_DONE_TOKEN], read_timeout)
             with contextlib.suppress(Exception):
                 await session.send_line("exit")
             return out
@@ -167,8 +177,8 @@ class MonitorTelnet:
         last: Exception | None = None
         for attempt in range(2):
             try:
-                out = await self.run_command(command, read_timeout=12.0)
-                if "DOOR_TRIGGERED" in out:
+                out = await self.run_command(command, read_timeout=14.0)
+                if _DONE_TOKEN in out:
                     return True
                 _LOGGER.debug("open_door: no confirmation (attempt %s): %r", attempt + 1, out[-200:])
             except TelnetError as err:
@@ -180,32 +190,34 @@ class MonitorTelnet:
         return False
 
     async def fetch_info(self) -> dict[str, str]:
-        """Best-effort device facts for diagnostics (model, kernel, uptime)."""
-        marker = "echo ___DONE___"
+        """Best-effort device facts for diagnostics (kernel, hardware).
+
+        The output is labelled (``VK:`` / ``VH:``) so the shell's command echo
+        — which itself contains words like 'hardware' — can never be mistaken
+        for a value. Lines are only accepted when they start with a label and
+        carry no unexpanded ``$(`` (which would mean we caught the echo).
+        """
         cmd = (
-            "uname -a 2>/dev/null; "
-            "cat /proc/uptime 2>/dev/null | cut -d' ' -f1; "
-            "cat /proc/cpuinfo 2>/dev/null | grep -i -m1 'system type\\|hardware\\|machine'; "
-            f"{marker}"
+            'echo "VK:$(uname -s -r -m 2>/dev/null)"; '
+            "echo \"VH:$(grep -i -m1 'system type\\|hardware\\|machine' "
+            "/proc/cpuinfo 2>/dev/null | cut -d: -f2-)\""
         )
         info: dict[str, str] = {}
         try:
             out = await self.run_command(cmd, read_timeout=8.0)
         except TelnetError:
             return info
-        lines = [ln.strip() for ln in out.splitlines() if ln.strip() and "___DONE___" not in ln]
-        for ln in lines:
-            low = ln.lower()
-            if low.startswith("linux") and "kernel" not in info:
-                info["kernel"] = ln
-            elif ln.replace(".", "", 1).isdigit() and "uptime_s" not in info:
-                info["uptime_s"] = ln
-            elif ("system type" in low or "hardware" in low or "machine" in low):
-                info["hardware"] = ln.split(":", 1)[-1].strip()
+        for raw in out.splitlines():
+            line = raw.strip()
+            for prefix, key in (("VK:", "kernel"), ("VH:", "hardware")):
+                if line.startswith(prefix) and key not in info:
+                    value = line[len(prefix):].strip()
+                    if value and "$(" not in value:
+                        info[key] = value[:120]
         return info
 
     async def async_test(self) -> None:
         """Raise TelnetError if the monitor cannot be reached / logged in."""
-        out = await self.run_command("echo ___DONE___", read_timeout=8.0)
-        if "___DONE___" not in out:
+        out = await self.run_command(":", read_timeout=8.0)
+        if _DONE_TOKEN not in out:
             raise TelnetError("login/prompt not detected")
