@@ -1,3 +1,14 @@
+<p align="center">
+  <img src="images/logo.png" alt="VDPConnect — door intercom for Home Assistant" width="560">
+</p>
+
+<p align="center">
+  <a href="https://github.com/hacs/integration"><img src="https://img.shields.io/badge/HACS-Custom-41BDF5.svg" alt="HACS Custom"></a>
+  <img src="https://img.shields.io/badge/Home%20Assistant-2024.4%2B-41BDF5.svg" alt="HA 2024.4+">
+  <img src="https://img.shields.io/badge/license-MIT-green.svg" alt="MIT">
+  <img src="https://img.shields.io/badge/local-no%20cloud-0ca678.svg" alt="Local, no cloud">
+</p>
+
 # VDPConnect Door Intercom for Home Assistant
 
 A fully local Home Assistant integration for 2‑wire video door intercoms of the
