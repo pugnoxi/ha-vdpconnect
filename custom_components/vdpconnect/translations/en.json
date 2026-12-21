@@ -1,0 +1,68 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "VDPConnect intercom",
+        "description": "Connect to the intercom monitor on your LAN. The door opener only needs the monitor's IP and its Telnet login.",
+        "data": {
+          "host": "Monitor IP address",
+          "telnet_port": "Telnet port",
+          "username": "Telnet username",
+          "password": "Telnet password",
+          "uart_device": "Serial device (door bus)",
+          "enable_sip": "Enable doorbell & calls (SIP)",
+          "enable_camera": "Enable local camera (SWITCH)"
+        }
+      },
+      "sip": {
+        "title": "Doorbell / SIP account",
+        "description": "Register as a SIP endpoint to receive the doorbell. Use the VDPConnect app account values.",
+        "data": {
+          "sip_server": "SIP server (host)",
+          "sip_port": "SIP port",
+          "sip_username": "SIP username",
+          "sip_token": "SIP password / token",
+          "sip_domain": "SIP domain (optional)"
+        }
+      },
+      "camera": {
+        "title": "Local camera",
+        "description": "The Home ID the monitor uses on your LAN.",
+        "data": {
+          "home_id": "Home ID"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Could not log in to the monitor over Telnet. Check IP, port and credentials.",
+      "unknown": "Unexpected error."
+    },
+    "abort": {
+      "already_configured": "This intercom is already configured."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "VDPConnect options",
+        "description": "Door frames are hex bytes captured from your monitor. Change them only if your door station differs.",
+        "data": {
+          "password": "Telnet password",
+          "uart_device": "Serial device (door bus)",
+          "frame_engage": "Engage frame (hex)",
+          "frame_unlock": "Unlock frame (hex)",
+          "engage_delay": "Delay engage→unlock (s)"
+        }
+      }
+    },
+    "error": {
+      "bad_frame": "Not valid hex bytes (e.g. '02 07 02 07 00 84 34 81 39 7b 03')."
+    }
+  },
+  "services": {
+    "open_door": {"name": "Open door", "description": "Release the door strike."},
+    "answer": {"name": "Answer call", "description": "Answer the current door call."},
+    "reject": {"name": "Reject call", "description": "Reject the current door call."},
+    "hangup": {"name": "Hang up", "description": "End the active door call."}
+  }
+}

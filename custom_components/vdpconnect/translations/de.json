@@ -1,0 +1,68 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "VDPConnect Sprechanlage",
+        "description": "Verbindung zum Monitor im LAN. Für die Türöffnung genügen IP und Telnet-Login des Monitors.",
+        "data": {
+          "host": "IP-Adresse des Monitors",
+          "telnet_port": "Telnet-Port",
+          "username": "Telnet-Benutzer",
+          "password": "Telnet-Passwort",
+          "uart_device": "Serielles Gerät (Türbus)",
+          "enable_sip": "Klingel & Rufe aktivieren (SIP)",
+          "enable_camera": "Lokale Kamera aktivieren (SWITCH)"
+        }
+      },
+      "sip": {
+        "title": "Klingel / SIP-Konto",
+        "description": "Als SIP-Endpunkt registrieren, um die Klingel zu empfangen. Werte aus dem VDPConnect-App-Konto verwenden.",
+        "data": {
+          "sip_server": "SIP-Server (Host)",
+          "sip_port": "SIP-Port",
+          "sip_username": "SIP-Benutzer",
+          "sip_token": "SIP-Passwort / Token",
+          "sip_domain": "SIP-Domain (optional)"
+        }
+      },
+      "camera": {
+        "title": "Lokale Kamera",
+        "description": "Die Home-ID, die der Monitor im LAN verwendet.",
+        "data": {
+          "home_id": "Home-ID"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Login am Monitor per Telnet fehlgeschlagen. IP, Port und Zugangsdaten prüfen.",
+      "unknown": "Unerwarteter Fehler."
+    },
+    "abort": {
+      "already_configured": "Diese Sprechanlage ist bereits eingerichtet."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "VDPConnect Optionen",
+        "description": "Die Tür-Frames sind aus deinem Monitor aufgezeichnete Hex-Bytes. Nur ändern, wenn deine Türstation abweicht.",
+        "data": {
+          "password": "Telnet-Passwort",
+          "uart_device": "Serielles Gerät (Türbus)",
+          "frame_engage": "Engage-Frame (hex)",
+          "frame_unlock": "Öffner-Frame (hex)",
+          "engage_delay": "Pause engage→öffnen (s)"
+        }
+      }
+    },
+    "error": {
+      "bad_frame": "Keine gültigen Hex-Bytes (z. B. '02 07 02 07 00 84 34 81 39 7b 03')."
+    }
+  },
+  "services": {
+    "open_door": {"name": "Tür öffnen", "description": "Türschnapper auslösen."},
+    "answer": {"name": "Ruf annehmen", "description": "Aktuellen Türruf annehmen."},
+    "reject": {"name": "Ruf ablehnen", "description": "Aktuellen Türruf ablehnen."},
+    "hangup": {"name": "Auflegen", "description": "Aktiven Türruf beenden."}
+  }
+}

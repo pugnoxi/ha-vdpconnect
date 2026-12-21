@@ -1,0 +1,43 @@
+open_door:
+  name: Open door
+  description: Release the electric door strike (engage the door station, then unlock).
+  fields:
+    device_id:
+      name: Intercom
+      description: Which intercom to open (needed only with more than one).
+      selector:
+        device:
+          integration: vdpconnect
+
+answer:
+  name: Answer call
+  description: Answer the current door call (two-way audio + video).
+  fields:
+    device_id:
+      name: Intercom
+      description: Which intercom (needed only with more than one).
+      selector:
+        device:
+          integration: vdpconnect
+
+reject:
+  name: Reject call
+  description: Reject/decline the current door call.
+  fields:
+    device_id:
+      name: Intercom
+      description: Which intercom (needed only with more than one).
+      selector:
+        device:
+          integration: vdpconnect
+
+hangup:
+  name: Hang up
+  description: End the active door call.
+  fields:
+    device_id:
+      name: Intercom
+      description: Which intercom (needed only with more than one).
+      selector:
+        device:
+          integration: vdpconnect

@@ -1,0 +1,26 @@
+# personal credentials and captures (never publish)
+probe.ini
+captures/
+*.pcap
+*.pcapng
+*.eth
+secrets.yaml
+
+# device-specific reverse-engineering artifacts
+monitor-tools/*.bin
+*.log
+firmware/
+*.img
+
+__pycache__/
+*.pyc
+.venv/
+.DS_Store
+.ruff_cache/
+.mypy_cache/
+
+# local-only capture artifacts (device-specific / duplicates)
+monitor-tools/3
+monitor-tools/uarttap
+monitor-tools/dooropen.sh
+monitor-tools/engage_open.sh
