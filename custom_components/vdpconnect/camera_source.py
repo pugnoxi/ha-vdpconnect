@@ -90,7 +90,9 @@ class SwitchCamera:
                     best_mtime, best = mtime, path
         if best is not None:
             return best
-        return await self._pull_switch()
+        # No on-demand SWITCH pull: the monitor only streams during an active
+        # call, and pulling here would fight the doorbell capture for UDP ports.
+        return None
 
     async def _pull_switch(self) -> Path | None:
         self.work_dir.mkdir(parents=True, exist_ok=True)

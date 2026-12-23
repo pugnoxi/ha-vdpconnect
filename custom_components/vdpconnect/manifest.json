@@ -1,13 +1,13 @@
 {
   "domain": "vdpconnect",
   "name": "VDPConnect Door Intercom",
-  "codeowners": ["@OWNER"],
+  "codeowners": ["@pugnoxi"],
   "config_flow": true,
   "dependencies": [],
-  "documentation": "https://github.com/OWNER/ha-vdpconnect",
+  "documentation": "https://github.com/pugnoxi/ha-vdpconnect",
   "integration_type": "device",
   "iot_class": "local_push",
-  "issue_tracker": "https://github.com/OWNER/ha-vdpconnect/issues",
+  "issue_tracker": "https://github.com/pugnoxi/ha-vdpconnect/issues",
   "requirements": [],
-  "version": "0.1.6"
+  "version": "0.1.7"
 }
