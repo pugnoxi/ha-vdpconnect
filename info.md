@@ -10,7 +10,7 @@ that use the **VDPConnect** app (sold under brands such as Mathfel). No cloud.
 - 🔓 **Open the door** — `button.open_door` / `lock.door` (one tap, great for a widget)
 - 🔔 **Doorbell** — `binary_sensor.doorbell` + `vdpconnect_doorbell` event
 - 📷 **Camera** — live view while someone is at the door, last picture otherwise
-- 📞 **Calls** — answer and hang up buttons, listen and talk through the live view
+- 📞 **SIP calls** — answer / reject / hang up services, call-state sensor (no sound)
 - 🩺 **Diagnostics** — SIP registration, last ring, firmware/hardware
 
 The door opener needs only the monitor's IP and its Telnet login — SIP and camera

@@ -1,6 +1,6 @@
-"""Local camera snapshots for the door station.
+"""Local camera pictures of the door station: snapshots and live JPEG frames.
 
-Two sources, in order of preference:
+Snapshots have two sources, in order of preference:
   1. the newest picture of the live relay (current or most recent call), and
   2. the recording of the last call, which survives a restart.
 
@@ -15,7 +15,7 @@ import contextlib
 import logging
 import socket
 import time
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 
 _LOGGER = logging.getLogger(__name__)
@@ -31,6 +31,94 @@ def local_ip_for(remote_ip: str) -> str:
         return "0.0.0.0"
     finally:
         sock.close()
+
+
+class LiveJpeg:
+    """The live picture as JPEG frames at full frame rate, for MJPEG viewers.
+
+    All viewers share one ffmpeg, which only runs while somebody watches.
+    """
+
+    def __init__(
+        self,
+        url: Callable[[], str | None],
+        *,
+        ffmpeg_bin: str = "ffmpeg",
+        logger: logging.Logger | None = None,
+    ) -> None:
+        self._url = url
+        self.ffmpeg_bin = ffmpeg_bin
+        self.log = logger or _LOGGER
+        self._viewers = 0
+        self._task: asyncio.Task | None = None
+        self._frame = b""
+        self._next: asyncio.Future[None] | None = None
+
+    async def frames(self) -> AsyncIterator[bytes]:
+        """Yield the newest frame whenever there is one, until the picture ends.
+
+        A slow viewer skips frames instead of falling behind.
+        """
+        loop = asyncio.get_running_loop()
+        self._viewers += 1
+        try:
+            if self._task is None or self._task.done():
+                self._frame = b""
+                self._next = loop.create_future()
+                self._task = asyncio.create_task(self._run())
+            task, sent = self._task, b""
+            while True:
+                if self._frame is not sent and self._frame:
+                    sent = self._frame
+                    yield sent
+                    continue
+                if task.done():
+                    return
+                await asyncio.wait({task, self._next}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            self._viewers -= 1
+            if not self._viewers and self._task is not None:
+                self._task.cancel()
+                self._task = None
+
+    def _publish(self, frame: bytes) -> None:
+        self._frame = frame
+        waiting, self._next = self._next, asyncio.get_running_loop().create_future()
+        if waiting is not None and not waiting.done():
+            waiting.set_result(None)
+
+    async def _run(self) -> None:
+        url = self._url()
+        if url is None:
+            return
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                self.ffmpeg_bin, "-hide_banner", "-loglevel", "error",
+                "-probesize", "32", "-analyzeduration", "0",
+                "-rtsp_transport", "tcp", "-i", url,
+                # A fine time base, as frames replayed to a late viewer are 1 ms apart.
+                "-an", "-fps_mode", "passthrough", "-enc_time_base", "1:90000",
+                "-c:v", "mjpeg", "-q:v", "4",
+                "-f", "image2pipe", "-flush_packets", "1", "-",
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+        except OSError as err:
+            self.log.warning("ffmpeg not usable for the live picture: %s", err)
+            return
+        try:
+            data = bytearray()
+            while chunk := await proc.stdout.read(65536):
+                data += chunk
+                # A JPEG ends with FF D9, which can't occur inside its picture data.
+                while (end := data.find(b"\xff\xd9")) >= 0:
+                    self._publish(bytes(data[: end + 2]))
+                    del data[: end + 2]
+        finally:
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+            await proc.wait()
 
 
 class SwitchCamera:

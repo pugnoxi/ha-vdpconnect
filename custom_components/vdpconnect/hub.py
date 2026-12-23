@@ -9,7 +9,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 
-from .camera_source import SwitchCamera
+from .camera_source import LiveJpeg, SwitchCamera
 from .const import (
     CALL_IDLE,
     CONF_ENABLE_CAMERA,
@@ -85,6 +85,7 @@ class VdpHub:
         self.sip: SipManager | None = None
         self.camera: SwitchCamera | None = None
         self.relay: LiveRelay | None = None
+        self.live_jpeg = LiveJpeg(lambda: self.live_url, logger=_LOGGER)
         self.info: dict[str, str] = {}
         self.available = True
 

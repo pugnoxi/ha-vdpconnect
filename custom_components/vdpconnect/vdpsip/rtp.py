@@ -24,7 +24,6 @@ DTMF_FREQS = {
 }
 START_CODE = b"\x00\x00\x00\x01"
 FRAME_SAMPLES = 160  # 20 ms at 8 kHz
-MAX_TALK_FRAMES = 15  # 300 ms of buffered microphone audio
 
 
 # --- G.711 ---------------------------------------------------------------
@@ -55,15 +54,6 @@ def linear_to_alaw(sample: int) -> int:
     aval = seg << 4
     aval |= (pcm >> 1) & 0x0F if seg < 2 else (pcm >> seg) & 0x0F
     return aval ^ mask
-
-
-def ulaw_to_linear(value: int) -> int:
-    value = ~value & 0xFF
-    sample = ((((value & 0x0F) << 3) + 0x84) << ((value & 0x70) >> 4)) - 0x84
-    return -sample if value & 0x80 else sample
-
-
-ULAW_TO_ALAW = bytes(linear_to_alaw(ulaw_to_linear(i)) for i in range(256))
 
 
 def dtmf_tone(digit: str, duration_ms: int, codec: str = "PCMU", amplitude: int = 8000) -> list[bytes]:
@@ -202,7 +192,6 @@ class RtpStream(asyncio.DatagramProtocol):
         self.packets_rx = 0
         self.bytes_rx = 0
         self.packets_tx = 0
-        self.packets_other = 0  # received, but not RTP
         self.payload_types_rx: set[int] = set()
         self.first_rx: float | None = None
         self.rx_from: tuple[str, int] | None = None
@@ -213,7 +202,6 @@ class RtpStream(asyncio.DatagramProtocol):
         self.on_dtmf: Callable[[str], None] | None = None
         # called for every packet as (payload type, marker, seq, timestamp, payload)
         self.on_rtp: Callable[[int, bool, int, int, bytes], None] | None = None
-        self._talk = bytearray()
         self._send_task: asyncio.Task | None = None
         self._queue: list[bytes] = []
         self._event: dict | None = None
@@ -259,7 +247,6 @@ class RtpStream(asyncio.DatagramProtocol):
     # --- receiving ---------------------------------------------------
     def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:  # type: ignore[override]
         if len(data) < 12 or data[0] >> 6 != 2:
-            self.packets_other += 1
             return
         if self.latch and self.remote != addr and not self._latched:
             self.log.debug("%s RTP latching to %s:%s (was %s)", self.kind, addr[0], addr[1], self.remote)
@@ -329,18 +316,6 @@ class RtpStream(asyncio.DatagramProtocol):
             self.timestamp += FRAME_SAMPLES
             next_tick += 0.02
             await asyncio.sleep(max(0.0, next_tick - time.monotonic()))
-
-    def queue_ulaw(self, payload: bytes) -> None:
-        """Send live mu-law audio (a microphone) instead of silence."""
-        if self.codec == "PCMA":
-            payload = payload.translate(ULAW_TO_ALAW)
-        self._talk += payload
-        while len(self._talk) >= FRAME_SAMPLES:
-            self._queue.append(bytes(self._talk[:FRAME_SAMPLES]))
-            del self._talk[:FRAME_SAMPLES]
-        # Rather skip a bit than let the delay grow.
-        if len(self._queue) > MAX_TALK_FRAMES:
-            del self._queue[: len(self._queue) - MAX_TALK_FRAMES // 2]
 
     def _send_event_tick(self) -> None:
         ev = self._event

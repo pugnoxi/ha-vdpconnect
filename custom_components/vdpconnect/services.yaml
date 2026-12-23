@@ -11,7 +11,7 @@ open_door:
 
 answer:
   name: Answer call
-  description: Answer the current door call (two-way audio + video).
+  description: Answer the current door call. There is no sound, and other phones stop ringing.
   fields:
     device_id:
       name: Intercom

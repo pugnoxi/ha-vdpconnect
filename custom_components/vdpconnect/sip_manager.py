@@ -1,8 +1,8 @@
 """SIP side of the intercom: registration, doorbell calls, call media.
 
 Wraps the vendored `vdpsip` asyncio SIP stack. The manager keeps at most one
-active call, mirrors its state, and hands the door video (SWITCH) and the call's
-audio to the live relay, which the camera entity streams from.
+active call, mirrors its state, and hands the door video (SWITCH) to the live relay,
+which the camera entity streams from. There is no sound: the monitor does not send any.
 
 Callbacks (set by the hub) are plain callables so this module stays free of
 Home Assistant imports and is unit-testable on its own.
@@ -26,7 +26,6 @@ from .vdpsip.local_stream import LocalStream
 _LOGGER = logging.getLogger(__name__)
 
 MAX_CALL_SECONDS = 300  # never leave the door station open indefinitely
-AUDIO_CHECK_SECONDS = 4
 
 _STATE_MAP = {
     "init": CALL_RINGING,
@@ -64,8 +63,6 @@ class SipManager:
         self.home_id = home_id
         self.auto_early_media = auto_early_media
         self.relay = relay
-        if relay is not None:
-            relay.on_talk = self._on_talk
         self.ua = SipUA(account, sdp_address="local", logger=self.log)
         self.ua.on_incoming_call = self._on_incoming
         self.ua.on_registration = self._on_registration
@@ -84,11 +81,8 @@ class SipManager:
 
         self._video_path = media_dir / "door_video.h264"
         self._switch_path = media_dir / "door_switch.h264"
-        self._audio_path = media_dir / "door_audio.wav"
         self._switch_task: asyncio.Task | None = None
         self._tasks: set[asyncio.Task] = set()
-        self._stream: LocalStream | None = None  # SWITCH stream of the current call
-        self._lan_audio = False  # the door's sound arrives over the LAN
 
     # --- lifecycle ----------------------------------------------------------
     async def start(self) -> None:
@@ -112,10 +106,6 @@ class SipManager:
     def switch_path(self) -> Path:
         return self._switch_path
 
-    @property
-    def audio_path(self) -> Path:
-        return self._audio_path
-
     def _spawn(self, coro) -> None:
         task = asyncio.create_task(coro)
         self._tasks.add(task)
@@ -138,10 +128,8 @@ class SipManager:
         call.video_path = None
         call.audio_path = None
         call.on_state = self._on_call_state
-        self._lan_audio = False
         if self.relay is not None:
             self.relay.begin()
-            call.audio.on_rtp = lambda *rtp: self._on_audio(call, "sip", *rtp)
         self.log.debug("doorbell media offer: %s", _media_lines(call.offer))
         self.last_ring = time.time()
         self.last_caller = call.remote_party
@@ -163,44 +151,6 @@ class SipManager:
         with contextlib.suppress(Exception):
             await call.early_media()
 
-    # --- live audio ---------------------------------------------------------
-    def _on_audio(self, call: Call, source: str, *rtp) -> None:
-        """Pass the door's audio on, but only once the call was answered."""
-        if self.relay is not None and call is self.call and call.state == "confirmed":
-            self.relay.feed_audio(source, *rtp)
-
-    def _on_lan_audio(self, call: Call, stream: LocalStream, *rtp) -> None:
-        if call is self.call and not self._lan_audio and rtp[0] in (0, 8):
-            self._lan_audio = True
-            # Talk back in the codec the monitor uses itself.
-            stream.audio.payload_type = rtp[0]
-            stream.audio.codec = "PCMA" if rtp[0] == 8 else "PCMU"
-        self._on_audio(call, "lan", *rtp)
-
-    def _on_talk(self, payload: bytes) -> None:
-        """Microphone audio of a viewer, sent to the door during a call."""
-        if self.call is None or self.call.state != "confirmed":
-            return
-        # Answer on the path the door's sound comes in on.
-        if self._lan_audio and not self.call.audio.packets_rx and self._stream is not None:
-            self._stream.talk(payload)
-        else:
-            self.call.audio.queue_ulaw(payload)
-
-    async def _check_audio(self, call: Call) -> None:
-        await asyncio.sleep(AUDIO_CHECK_SECONDS)
-        if call.ended.is_set():
-            return
-        lan = self._stream.audio_stats() if self._stream is not None else "LAN audio: no stream"
-        if self._lan_audio or call.audio.payload_types_rx & {0, 8}:
-            self.log.debug("door audio is arriving: SIP %s; %s", call.audio.stats(), lan)
-        else:
-            self.log.warning(
-                "Call answered, but no door audio after %s s (SIP %s; %s; answered with: %s)",
-                AUDIO_CHECK_SECONDS, call.audio.stats(), lan,
-                _media_lines((call.local_sdp or b"").decode("utf-8", "replace")),
-            )
-
     async def _switch_capture(self, call: Call) -> None:
         """Record the door video via SWITCH for as long as the call is alive."""
         # Creating the stream opens the capture file; do it off the event loop.
@@ -217,10 +167,8 @@ class SipManager:
         )
         if self.relay is not None:
             stream.video.on_rtp = self.relay.feed_video
-            stream.audio.on_rtp = lambda *rtp: self._on_lan_audio(call, stream, *rtp)
         try:
             await stream.open()
-            self._stream = stream
             await stream.offer(timeout=2.0)
             started = await stream.start(timeout=3.0)
             self.log.debug("doorbell SWITCH start=%s", started)
@@ -230,16 +178,12 @@ class SipManager:
                     self.log.info("door call reached %s s, hanging up", MAX_CALL_SECONDS)
                     await call.hangup()
                     break
-                if call.state == "confirmed" and self.relay is not None:
-                    stream.request_audio()  # never before someone answered
                 await asyncio.sleep(0.1)
         except asyncio.CancelledError:
             raise
         except Exception as err:  # noqa: BLE001
             self.log.debug("doorbell SWITCH failed: %s", err)
         finally:
-            if self._stream is stream:
-                self._stream = None
             writer = stream.video.writer
             if writer is not None:
                 self.log.debug(
@@ -255,8 +199,7 @@ class SipManager:
         if call is not self.call:
             return
         if call.state in ("ended",) or call.ended.is_set():
-            lan = self._stream.audio_stats() if self._stream is not None else "LAN audio: no stream"
-            self.log.debug("door call ended (%s); SIP %s; %s", call.end_reason, call.audio.stats(), lan)
+            self.log.debug("door call ended (%s)", call.end_reason)
             self.call = None
             if self.relay is not None:
                 self.relay.end()
@@ -286,10 +229,7 @@ class SipManager:
             return False
         call = self.call
         await call.answer()
-        if call.state != "confirmed":
-            return False
-        self._spawn(self._check_audio(call))
-        return True
+        return call.state == "confirmed"
 
     async def reject(self) -> bool:
         if self.call is None:

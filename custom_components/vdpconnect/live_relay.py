@@ -1,12 +1,8 @@
-"""Loopback RTSP server handing the door call's live media to go2rtc / ffmpeg.
+"""Loopback RTSP server handing the door's live picture to go2rtc / ffmpeg.
 
-The monitor delivers H.264 (SWITCH, local network) and G.711 audio (SIP call) as
-plain RTP. This relay repeats those packets on one RTSP URL without transcoding:
-
-    trackID=0  door video   H.264
-    trackID=1  door audio   PCMU
-    trackID=2  talk-back    PCMU, only offered to clients that ask for the ONVIF
-                            backchannel (go2rtc does, for two-way audio)
+The monitor delivers H.264 (SWITCH, local network) as plain RTP. This relay repeats
+those packets on one RTSP URL without transcoding, paced evenly: over Wi-Fi they
+arrive in bursts, which a viewer would see as stutter.
 
 It listens on 127.0.0.1 only, behind a random path, and supports RTP over the
 RTSP connection (interleaved), which is what go2rtc and Home Assistant use.
@@ -17,41 +13,24 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import collections
 import contextlib
 import logging
 import secrets
 import struct
-import time
-from collections.abc import Callable
-
-from .vdpsip.rtp import linear_to_ulaw
 
 _LOGGER = logging.getLogger(__name__)
 
-VIDEO, AUDIO, TALK = 0, 1, 2
-VIDEO_PT, AUDIO_PT = 96, 0
-BACKCHANNEL = "www.onvif.org/ver20/backchannel"
+VIDEO_PT = 96
 START_CODE = b"\x00\x00\x00\x01"
 
 MAX_GOP_PACKETS = 6000  # the monitor sends a keyframe every ~3.6 s (~110 packets)
 MAX_CLIENT_BACKLOG = 2 * 1024 * 1024
 PARAMETER_SET_WAIT = 4.0
 CLOSE_DELAY = 2.0
-SILENCE = b"\xff" * 160  # 20 ms of mu-law silence
-SILENCE_AFTER = 0.2
-
-
-def _alaw_to_linear(value: int) -> int:
-    value ^= 0x55
-    sample = (value & 0x0F) << 4
-    segment = (value & 0x70) >> 4
-    sample += 8 if segment == 0 else 0x108
-    if segment > 1:
-        sample <<= segment - 1
-    return sample if value & 0x80 else -sample
-
-
-ALAW_TO_ULAW = bytes(linear_to_ulaw(_alaw_to_linear(i)) for i in range(256))
+SMOOTHING = 0.25  # seconds of delay that hide uneven arrival
+CLOCK_JUMP = 1.0  # arrival this far off the timeline starts a new one
+CLOCK_DRIFT = 0.0005  # per frame, lets the timeline follow a slower monitor clock
 
 
 def split_nals(payload: bytes) -> list[tuple[int, bytes | None]]:
@@ -86,40 +65,63 @@ class _Client:
     def __init__(self, writer: asyncio.StreamWriter) -> None:
         self.writer = writer
         self.session = secrets.token_hex(8)
-        self.channels: dict[int, int] = {}  # track -> interleaved RTP channel
+        self.channel: int | None = None  # interleaved RTP channel
         self.playing = False
         self.synced = False  # got a keyframe
 
-    def send(self, track: int, packet: bytes) -> None:
-        channel = self.channels.get(track)
-        if channel is None or self.writer.is_closing():
+    def send(self, packet: bytes) -> None:
+        if self.channel is None or self.writer.is_closing():
             return
         if self.writer.transport.get_write_buffer_size() > MAX_CLIENT_BACKLOG:
             self.writer.transport.abort()
             return
-        self.writer.write(struct.pack(">cBH", b"$", channel, len(packet)) + packet)
+        self.writer.write(struct.pack(">cBH", b"$", self.channel, len(packet)) + packet)
+
+
+class _Pacer:
+    """When to pass on a frame, from its arrival and its RTP timestamp."""
+
+    def __init__(self) -> None:
+        self._ts: int | None = None
+        self._media = 0.0  # position of the newest frame on the monitor's clock
+        self._base = 0.0  # arrival minus position of the least delayed frames
+        self._due = 0.0
+
+    def due(self, now: float, ts: int) -> float:
+        if ts != self._ts:
+            if self._ts is not None:
+                step = (ts - self._ts + 0x80000000 & 0xFFFFFFFF) - 0x80000000
+                self._media += step / 90000
+            offset = now - self._media
+            if self._ts is None or abs(offset - self._base) > CLOCK_JUMP:
+                self._base = offset
+            else:
+                self._base = min(self._base + CLOCK_DRIFT, offset)
+            self._ts = ts
+            # A frame that is later than the delay goes out at once.
+            self._due = max(now, self._base + self._media + SMOOTHING)
+        return self._due
 
 
 class LiveRelay:
-    """Serves the media of the current door call to local RTSP clients."""
+    """Serves the picture of the current door call to local RTSP clients."""
 
     def __init__(self, logger: logging.Logger | None = None) -> None:
         self.log = logger or _LOGGER
-        self.on_talk: Callable[[bytes], None] | None = None  # PCMU from a viewer
         self.live = False
         self._server: asyncio.Server | None = None
         self._path = secrets.token_urlsafe(16)
         self._port = 0
         self._clients: set[_Client] = set()
-        self._ssrc = {VIDEO: secrets.randbits(31) | 1, AUDIO: secrets.randbits(31) | 1}
+        self._ssrc = secrets.randbits(31) | 1
         self._params: dict[int, bytes] = {}  # SPS (7) and PPS (8)
         self._params_ready = asyncio.Event()
         self._gop: list[tuple[bool, int, int, bytes]] = []  # marker, seq, ts, payload
         self._gop_ts: int | None = None
-        self._audio_source: str | None = None
-        self._audio_start = self._audio_last = 0.0
-        self._audio_seq = self._audio_ts = 0
-        self._silence_task: asyncio.Task | None = None
+        self._pacer = _Pacer()
+        # due, then the arguments of _forward: marker, seq, ts, payload
+        self._waiting: collections.deque[tuple[float, bool, int, int, bytes]] = collections.deque()
+        self._timer: asyncio.TimerHandle | None = None
 
     # --- lifecycle ----------------------------------------------------------
     async def start(self) -> None:
@@ -128,6 +130,7 @@ class LiveRelay:
 
     async def stop(self) -> None:
         self.live = False
+        self._clear_waiting()
         if self._server is not None:
             self._server.close()
             self._server = None
@@ -141,24 +144,20 @@ class LiveRelay:
         return f"rtsp://127.0.0.1:{self._port}/{self._path}"
 
     def begin(self) -> None:
-        """A new call starts: forget the media of the previous one."""
+        """A new call starts: forget the picture of the previous one."""
         self._drop(set(self._clients))
         self._params.clear()
         self._params_ready.clear()
         self._gop.clear()
         self._gop_ts = None
-        self._audio_source = None
-        self._audio_start = time.monotonic()
-        self._audio_last = 0.0
-        self._audio_ts = 0
+        self._clear_waiting()
+        self._pacer = _Pacer()
         self.live = True
-        if self._silence_task is not None:
-            self._silence_task.cancel()
-        self._silence_task = asyncio.create_task(self._fill_silence())
 
     def end(self) -> None:
         """The call is over; viewers get a moment to stop by themselves."""
         self.live = False
+        self._clear_waiting()
         clients = set(self._clients)
         if clients:
             asyncio.get_running_loop().call_later(CLOSE_DELAY, self._drop, clients)
@@ -167,10 +166,31 @@ class LiveRelay:
         for client in clients:
             client.writer.close()
 
-    # --- media in -----------------------------------------------------------
+    # --- picture in ---------------------------------------------------------
     def feed_video(self, pt: int, marker: bool, seq: int, ts: int, payload: bytes) -> None:
+        """Take one RTP packet from the monitor and pass it on when it is due."""
         if not self.live or not payload:
             return
+        loop = asyncio.get_running_loop()
+        self._waiting.append((self._pacer.due(loop.time(), ts), marker, seq, ts, payload))
+        if self._timer is None:
+            self._timer = loop.call_at(self._waiting[0][0], self._release)
+
+    def _release(self) -> None:
+        loop = asyncio.get_running_loop()
+        self._timer = None
+        while self._waiting and self._waiting[0][0] <= loop.time() + 0.001:
+            self._forward(*self._waiting.popleft()[1:])
+        if self._waiting:
+            self._timer = loop.call_at(self._waiting[0][0], self._release)
+
+    def _clear_waiting(self) -> None:
+        self._waiting.clear()
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer = None
+
+    def _forward(self, marker: bool, seq: int, ts: int, payload: bytes) -> None:
         nals = split_nals(payload)
         for kind, nal in nals:
             if kind in (7, 8) and nal:
@@ -189,54 +209,14 @@ class LiveRelay:
             self._gop, self._gop_ts = [], None
         self._gop.append((marker, seq, ts, payload))
 
-        packet = rtp_packet(VIDEO_PT, marker, seq, ts, self._ssrc[VIDEO], payload)
+        packet = rtp_packet(VIDEO_PT, marker, seq, ts, self._ssrc, payload)
         for client in list(self._clients):
-            if not client.playing or VIDEO not in client.channels:
+            if not client.playing or client.channel is None:
                 continue
             if client.synced:
-                client.send(VIDEO, packet)
+                client.send(packet)
             else:
                 self._send_gop(client)
-
-    async def _fill_silence(self) -> None:
-        """Keep the sound track running until the call is answered.
-
-        Players otherwise wait several seconds for it before showing the picture.
-        """
-        tick = time.monotonic()
-        while self.live:
-            if time.monotonic() - self._audio_last > SILENCE_AFTER:
-                self._send_audio(SILENCE)
-            tick = max(tick + 0.02, time.monotonic() - 0.1)
-            await asyncio.sleep(max(0.0, tick - time.monotonic()))
-
-    def feed_audio(
-        self, source: str, pt: int, marker: bool, seq: int, ts: int, payload: bytes
-    ) -> None:
-        if not self.live or pt not in (0, 8) or not payload:
-            return
-        if self._audio_source is None:
-            self._audio_source = source
-        if source != self._audio_source:
-            return
-        if pt == 8:
-            payload = payload.translate(ALAW_TO_ULAW)
-        self._audio_last = time.monotonic()
-        self._send_audio(payload)
-
-    def _send_audio(self, payload: bytes) -> None:
-        # One continuous timeline for silence and sound.
-        now = int((time.monotonic() - self._audio_start) * 8000)
-        if now - self._audio_ts > 800:
-            self._audio_ts = now
-        packet = rtp_packet(
-            AUDIO_PT, False, self._audio_seq, self._audio_ts, self._ssrc[AUDIO], payload
-        )
-        self._audio_seq += 1
-        self._audio_ts += len(payload)
-        for client in list(self._clients):
-            if client.playing:
-                client.send(AUDIO, packet)
 
     def _send_gop(self, client: _Client) -> None:
         """Replay the picture so far, squeezed to 1 ms per frame before 'now'."""
@@ -246,10 +226,7 @@ class LiveRelay:
         last = frames[-1]
         new_ts = {ts: last - (len(frames) - 1 - i) * 90 for i, ts in enumerate(frames)}
         for marker, seq, ts, payload in self._gop:
-            client.send(
-                VIDEO,
-                rtp_packet(VIDEO_PT, marker, seq, new_ts[ts], self._ssrc[VIDEO], payload),
-            )
+            client.send(rtp_packet(VIDEO_PT, marker, seq, new_ts[ts], self._ssrc, payload))
         client.synced = True
 
     def annexb(self) -> bytes | None:
@@ -273,7 +250,7 @@ class LiveRelay:
         return bytes(out)
 
     # --- RTSP ---------------------------------------------------------------
-    def _sdp(self, backchannel: bool) -> bytes:
+    def _sdp(self) -> bytes:
         fmtp = "packetization-mode=1"
         sps, pps = self._params.get(7), self._params.get(8)
         if sps and pps:
@@ -283,15 +260,8 @@ class LiveRelay:
             "v=0", "o=- 1 1 IN IP4 127.0.0.1", "s=Door", "c=IN IP4 0.0.0.0", "t=0 0",
             "a=control:*",
             f"m=video 0 RTP/AVP {VIDEO_PT}", f"a=rtpmap:{VIDEO_PT} H264/90000",
-            f"a=fmtp:{VIDEO_PT} {fmtp}", "a=recvonly", f"a=control:trackID={VIDEO}",
-            f"m=audio 0 RTP/AVP {AUDIO_PT}", f"a=rtpmap:{AUDIO_PT} PCMU/8000",
-            "a=recvonly", f"a=control:trackID={AUDIO}",
+            f"a=fmtp:{VIDEO_PT} {fmtp}", "a=recvonly", "a=control:trackID=0",
         ]
-        if backchannel:
-            lines += [
-                f"m=audio 0 RTP/AVP {AUDIO_PT}", f"a=rtpmap:{AUDIO_PT} PCMU/8000",
-                "a=sendonly", f"a=control:trackID={TALK}",
-            ]
         return ("\r\n".join(lines) + "\r\n").encode()
 
     async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -301,8 +271,8 @@ class LiveRelay:
             while True:
                 first = await reader.readexactly(1)
                 if first == b"$":
-                    channel, size = struct.unpack(">BH", await reader.readexactly(3))
-                    self._on_interleaved(client, channel, await reader.readexactly(size))
+                    _, size = struct.unpack(">BH", await reader.readexactly(3))
+                    await reader.readexactly(size)  # receiver reports, not needed
                     continue
                 if first in b"\r\n":
                     continue
@@ -317,18 +287,6 @@ class LiveRelay:
             writer.close()
             with contextlib.suppress(Exception):
                 await writer.wait_closed()
-
-    def _on_interleaved(self, client: _Client, channel: int, data: bytes) -> None:
-        if channel != client.channels.get(TALK) or not self.live:
-            return
-        if len(data) <= 12 or data[0] >> 6 != 2 or data[1] & 0x7F != AUDIO_PT:
-            return
-        offset = 12 + 4 * (data[0] & 0x0F)
-        if data[0] & 0x10 and len(data) >= offset + 4:
-            offset += 4 + 4 * struct.unpack_from(">H", data, offset + 2)[0]
-        end = len(data) - (data[-1] if data[0] & 0x20 else 0)
-        if self.on_talk and end > offset:
-            self.on_talk(data[offset:end])
 
     async def _on_request(
         self, client: _Client, reader: asyncio.StreamReader, head: bytes
@@ -363,12 +321,12 @@ class LiveRelay:
                 "200 OK",
                 f"Content-Base: rtsp://127.0.0.1:{self._port}/{self._path}/",
                 "Content-Type: application/sdp",
-                body=self._sdp(BACKCHANNEL in headers.get("require", "")),
+                body=self._sdp(),
             )
         elif method == "SETUP":
             transport = headers.get("transport", "")
             track = uri.rpartition("trackID=")[2]
-            if track not in ("0", "1", "2"):
+            if track != "0":
                 reply("404 Not Found")
             elif "interleaved=" not in transport:
                 reply("461 Unsupported Transport")
@@ -376,7 +334,7 @@ class LiveRelay:
                 channel = int(transport.partition("interleaved=")[2].split("-")[0].split(";")[0])
                 if not 0 <= channel <= 254:
                     raise ValueError("bad interleaved channel")
-                client.channels[int(track)] = channel
+                client.channel = channel
                 reply(
                     "200 OK",
                     f"Transport: RTP/AVP/TCP;unicast;interleaved={channel}-{channel + 1}",
@@ -387,7 +345,7 @@ class LiveRelay:
             if not client.playing:
                 client.playing = True
                 self._send_gop(client)
-                self.log.debug("live stream: viewer connected (tracks %s)", sorted(client.channels))
+                self.log.debug("live stream: viewer connected")
         elif method == "TEARDOWN":
             reply("200 OK", session)
             return False
