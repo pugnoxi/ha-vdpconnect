@@ -166,5 +166,5 @@ class SwitchCamera:
         if proc.returncode != 0:
             self.log.debug("ffmpeg failed: %s", stderr.decode("utf-8", "replace")[-200:])
         if out.exists() and out.stat().st_size > 0:
-            return out.read_bytes()
+            return await asyncio.get_running_loop().run_in_executor(None, out.read_bytes)
         return None

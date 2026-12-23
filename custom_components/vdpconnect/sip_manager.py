@@ -110,8 +110,11 @@ class SipManager:
     def _on_incoming(self, call: Call) -> None:
         # Replace any stale call reference.
         self.call = call
-        call.video_path = self._video_path
-        call.audio_path = self._audio_path
+        # Don't record the SIP call's own media (it carries little/no video);
+        # the door video is captured via SWITCH below. Leaving these unset also
+        # avoids opening files on the event loop during early media.
+        call.video_path = None
+        call.audio_path = None
         call.on_state = self._on_call_state
         self.last_ring = time.time()
         self.last_caller = call.remote_party
@@ -135,12 +138,17 @@ class SipManager:
 
     async def _switch_capture(self, call: Call) -> None:
         """Record the door video via SWITCH for as long as the call is alive."""
-        stream = LocalStream(
-            self.monitor_ip,
-            self.home_id,
-            local_ip=local_ip_for(self.monitor_ip),
-            video_path=self._switch_path,
-            logger=self.log,
+        # Creating the stream opens the capture file; do it off the event loop.
+        loop = asyncio.get_running_loop()
+        stream = await loop.run_in_executor(
+            None,
+            lambda: LocalStream(
+                self.monitor_ip,
+                self.home_id,
+                local_ip=local_ip_for(self.monitor_ip),
+                video_path=self._switch_path,
+                logger=self.log,
+            ),
         )
         try:
             await stream.open()
