@@ -102,11 +102,16 @@ class SwitchCamera:
         )
         try:
             await stream.open()
-            started = await stream.start(timeout=3.0)
+            # Offer first: tells the monitor which ports to stream to. Without
+            # it, start() is acknowledged but no video is sent.
+            answer = await stream.offer(timeout=2.0)
             self.log.debug(
-                "SWITCH start=%s (monitor=%s home_id=%s local=%s)",
-                started, self.monitor_ip, self.home_id, local_ip_for(self.monitor_ip),
+                "SWITCH offer answer=%s (monitor=%s home_id=%s local=%s)",
+                (answer.params if answer else None),
+                self.monitor_ip, self.home_id, local_ip_for(self.monitor_ip),
             )
+            started = await stream.start(timeout=3.0)
+            self.log.debug("SWITCH start=%s", started)
             if not started:
                 return None
             # collect until a keyframe lands or ~4s pass
