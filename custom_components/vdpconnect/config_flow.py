@@ -167,6 +167,13 @@ class VdpOptionsFlow(OptionsFlow):
                 vol.Required(CONF_FRAME_ENGAGE, default=current.get(CONF_FRAME_ENGAGE, DEFAULT_FRAME_ENGAGE)): str,
                 vol.Required(CONF_FRAME_UNLOCK, default=current.get(CONF_FRAME_UNLOCK, DEFAULT_FRAME_UNLOCK)): str,
                 vol.Required(CONF_ENGAGE_DELAY, default=current.get(CONF_ENGAGE_DELAY, DEFAULT_ENGAGE_DELAY)): vol.Coerce(float),
+                # SIP account (doorbell/calls) and camera home — edit to switch
+                # Home Assistant to its own device slot.
+                vol.Optional(CONF_SIP_SERVER, default=current.get(CONF_SIP_SERVER, "")): str,
+                vol.Optional(CONF_SIP_PORT, default=current.get(CONF_SIP_PORT, DEFAULT_SIP_PORT)): int,
+                vol.Optional(CONF_SIP_USERNAME, default=current.get(CONF_SIP_USERNAME, "")): str,
+                vol.Optional(CONF_SIP_TOKEN, default=current.get(CONF_SIP_TOKEN, "")): str,
+                vol.Optional(CONF_HOME_ID, default=current.get(CONF_HOME_ID, "")): str,
             }
         )
         return self.async_show_form(step_id="init", data_schema=schema, errors=errors)

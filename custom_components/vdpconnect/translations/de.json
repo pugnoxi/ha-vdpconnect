@@ -51,7 +51,12 @@
           "uart_device": "Serielles Gerät (Türbus)",
           "frame_engage": "Engage-Frame (hex)",
           "frame_unlock": "Öffner-Frame (hex)",
-          "engage_delay": "Pause engage→öffnen (s)"
+          "engage_delay": "Pause engage→öffnen (s)",
+          "sip_server": "SIP-Server (Host)",
+          "sip_port": "SIP-Port",
+          "sip_username": "SIP-Benutzer",
+          "sip_token": "SIP-Passwort / Token",
+          "home_id": "Home-ID (Kamera)"
         }
       }
     },
@@ -60,9 +65,21 @@
     }
   },
   "services": {
-    "open_door": {"name": "Tür öffnen", "description": "Türschnapper auslösen."},
-    "answer": {"name": "Ruf annehmen", "description": "Aktuellen Türruf annehmen."},
-    "reject": {"name": "Ruf ablehnen", "description": "Aktuellen Türruf ablehnen."},
-    "hangup": {"name": "Auflegen", "description": "Aktiven Türruf beenden."}
+    "open_door": {
+      "name": "Tür öffnen",
+      "description": "Türschnapper auslösen."
+    },
+    "answer": {
+      "name": "Ruf annehmen",
+      "description": "Aktuellen Türruf annehmen."
+    },
+    "reject": {
+      "name": "Ruf ablehnen",
+      "description": "Aktuellen Türruf ablehnen."
+    },
+    "hangup": {
+      "name": "Auflegen",
+      "description": "Aktiven Türruf beenden."
+    }
   }
 }
