@@ -41,6 +41,7 @@ from .const import (
     SIGNAL_REGISTRATION,
 )
 from .frames import parse_hex_frame
+from .live_relay import LiveRelay
 from .sip_manager import SipManager
 from .telnet import MonitorTelnet
 from .vdpsip import Account
@@ -83,10 +84,14 @@ class VdpHub:
 
         self.sip: SipManager | None = None
         self.camera: SwitchCamera | None = None
+        self.relay: LiveRelay | None = None
         self.info: dict[str, str] = {}
         self.available = True
 
         media_dir = Path(hass.config.path(f".storage/{DOMAIN}/{entry.entry_id}"))
+
+        if data.get(CONF_ENABLE_CAMERA) and data.get(CONF_HOME_ID):
+            self.relay = LiveRelay(logger=_LOGGER)
 
         if data.get(CONF_ENABLE_SIP) and data.get(CONF_SIP_SERVER) and data.get(CONF_SIP_USERNAME):
             account = Account(
@@ -101,6 +106,7 @@ class VdpHub:
                 media_dir=media_dir,
                 monitor_ip=self.host,
                 home_id=data.get(CONF_HOME_ID, ""),
+                relay=self.relay,
                 logger=_LOGGER,
             )
             self.sip.on_doorbell = self._on_doorbell
@@ -114,6 +120,7 @@ class VdpHub:
                 home_id=data[CONF_HOME_ID],
                 work_dir=media_dir,
                 call_video_paths=paths,
+                live_h264=self.relay.annexb if self.relay else None,
                 logger=_LOGGER,
             )
 
@@ -125,12 +132,16 @@ class VdpHub:
         except Exception as err:  # noqa: BLE001 - diagnostics only
             _LOGGER.debug("info fetch failed: %s", err)
             self.available = False
+        if self.relay is not None:
+            await self.relay.start()
         if self.sip is not None:
             await self.sip.start()
 
     async def async_unload(self) -> None:
         if self.sip is not None:
             await self.sip.stop()
+        if self.relay is not None:
+            await self.relay.stop()
 
     # --- device registry ----------------------------------------------------
     @property
@@ -165,6 +176,10 @@ class VdpHub:
         if self.camera is None:
             return None
         return await self.camera.snapshot()
+
+    @property
+    def live_url(self) -> str | None:
+        return self.relay.url if self.relay else None
 
     @property
     def call_state(self) -> str:

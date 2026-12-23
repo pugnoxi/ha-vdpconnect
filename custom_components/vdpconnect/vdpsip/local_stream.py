@@ -126,6 +126,7 @@ class LocalStream:
         self.on_message = on_message
         self.video = RtpStream("video", self.log)
         self.video.writer = H264Writer(video_path)
+        self.audio = RtpStream("audio", self.log)  # LAN audio, if the monitor sends any
         self.answer: SwitchMessage | None = None
         self.started = False
         self._listen: asyncio.DatagramTransport | None = None
@@ -150,6 +151,10 @@ class LocalStream:
         await self.video.bind(port_range=(self.video_port, self.video_port + 1))
         self._rtcp, _ = await loop.create_datagram_endpoint(lambda: self._rtcp_sink, local_addr=("0.0.0.0", self.video_port + 1))
         self.video.set_remote(self.monitor_ip, self.video_port, 96, codec="H264")
+        try:
+            await self.audio.bind(port_range=(self.audio_port, self.audio_port + 1))
+        except OSError as err:
+            self.log.debug("local audio port %s: %s", self.audio_port, err)
 
     def _on_message(self, msg: SwitchMessage, addr: tuple[str, int]) -> None:
         if self.on_message:
@@ -212,6 +217,7 @@ class LocalStream:
             self._keepalive.cancel()
             self._keepalive = None
         self.video.close()
+        self.audio.close()
         for transport in (self._listen, self._sender, self._rtcp):
             if transport:
                 transport.close()

@@ -1,9 +1,8 @@
 """Local camera snapshots for the door station.
 
 Two sources, in order of preference:
-  1. the H.264 video of an active SIP call (written by SipManager), and
-  2. the monitor's on-demand local stream (the proprietary "SWITCH" UDP
-     protocol implemented in vdpsip.local_stream).
+  1. the newest picture of the live relay (current or most recent call), and
+  2. the recording of the last call, which survives a restart.
 
 The collected H.264 is turned into a JPEG with ffmpeg. ffmpeg ships with
 Home Assistant OS/Container; elsewhere the `ffmpeg` binary must be on PATH.
@@ -16,9 +15,8 @@ import contextlib
 import logging
 import socket
 import time
+from collections.abc import Callable
 from pathlib import Path
-
-from .vdpsip.local_stream import LocalStream
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -45,6 +43,7 @@ class SwitchCamera:
         work_dir: Path,
         *,
         call_video_paths: list[Path] | None = None,
+        live_h264: Callable[[], bytes | None] | None = None,
         ffmpeg_bin: str = "ffmpeg",
         min_interval: float = 2.0,
         logger: logging.Logger | None = None,
@@ -53,6 +52,7 @@ class SwitchCamera:
         self.home_id = home_id
         self.work_dir = work_dir
         self.call_video_paths = call_video_paths or []
+        self.live_h264 = live_h264
         self.ffmpeg_bin = ffmpeg_bin
         self.min_interval = min_interval
         self.log = logger or _LOGGER
@@ -79,7 +79,11 @@ class SwitchCamera:
             return self._cache
 
     async def _collect_h264(self) -> Path | None:
-        """Prefer the active call's video; else pull a fresh SWITCH stream."""
+        """The live picture if there is one, else the last recording."""
+        if self.live_h264 is not None and (data := self.live_h264()):
+            path = self.work_dir / "live.h264"
+            await asyncio.get_running_loop().run_in_executor(None, path.write_bytes, data)
+            return path
         # Prefer the most recent recording captured during a call/doorbell.
         best: Path | None = None
         best_mtime = 0.0
@@ -93,55 +97,6 @@ class SwitchCamera:
         # No on-demand SWITCH pull: the monitor only streams during an active
         # call, and pulling here would fight the doorbell capture for UDP ports.
         return None
-
-    async def _pull_switch(self) -> Path | None:
-        self.work_dir.mkdir(parents=True, exist_ok=True)
-        out = self.work_dir / "switch.h264"
-        with contextlib.suppress(FileNotFoundError):
-            out.unlink()
-        stream = LocalStream(
-            self.monitor_ip,
-            self.home_id,
-            local_ip=local_ip_for(self.monitor_ip),
-            video_path=out,
-            logger=self.log,
-        )
-        try:
-            await stream.open()
-            # Offer first: tells the monitor which ports to stream to. Without
-            # it, start() is acknowledged but no video is sent.
-            answer = await stream.offer(timeout=2.0)
-            self.log.debug(
-                "SWITCH offer answer=%s (monitor=%s home_id=%s local=%s)",
-                (answer.params if answer else None),
-                self.monitor_ip, self.home_id, local_ip_for(self.monitor_ip),
-            )
-            started = await stream.start(timeout=3.0)
-            self.log.debug("SWITCH start=%s", started)
-            if not started:
-                return None
-            # collect until a keyframe lands or ~4s pass
-            for _ in range(40):
-                await asyncio.sleep(0.1)
-                writer = stream.video.writer
-                if writer is not None and writer.has_keyframe:  # property, no ()
-                    await asyncio.sleep(0.3)
-                    break
-        except OSError as err:
-            self.log.debug("SWITCH pull failed: %s", err)
-            return None
-        finally:
-            writer = stream.video.writer
-            if writer is not None:
-                self.log.debug(
-                    "SWITCH video: keyframe=%s nal_counts=%s bytes=%s",
-                    writer.has_keyframe, writer.nal_counts, writer.bytes_written,
-                )
-                with contextlib.suppress(Exception):
-                    writer.close()
-            with contextlib.suppress(Exception):
-                stream.close()
-        return out if (out.exists() and out.stat().st_size > 64) else None
 
     async def _to_jpeg(self, h264: Path) -> bytes | None:
         out = self.work_dir / "snapshot.jpg"

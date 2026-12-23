@@ -26,9 +26,9 @@ the camera and SIP calls **without the cloud** — everything runs on your LAN.
 |---|---|---|
 | **Open the door** | `lock.door`, `button.open_door`, service `vdpconnect.open_door` | ✅ stable, fully local |
 | **Doorbell ring** | `binary_sensor.doorbell`, event `vdpconnect_doorbell` | ✅ via SIP |
-| **Camera** | `camera.door_camera` (snapshots) | ✅ local SWITCH stream |
-| **SIP calls** | services `answer` / `reject` / `hangup`, `sensor.call_state` | ✅ |
-| **Audio** | two‑way G.711 inside a call | ⚙️ capture works; live in‑browser talk needs go2rtc (see below) |
+| **Camera** | `camera.door_camera`: live during a door call, otherwise the last picture | ✅ local SWITCH stream |
+| **SIP calls** | `button.answer_call`, `button.hang_up`, services `answer` / `reject` / `hangup`, `sensor.call_state` | ✅ |
+| **Audio** | listen and talk in the camera's live view after answering | 🧪 new, tested with a simulated door station |
 | **Diagnostics** | `binary_sensor.sip_registered`, `sensor.last_doorbell`, firmware/hardware sensors | ✅ |
 
 The **door opener needs only the monitor's IP and its Telnet login** — SIP and
@@ -90,7 +90,10 @@ raw door frames and the engage→unlock delay.
 - `lock.door` — same, modelled as a momentary lock.
 - `binary_sensor.doorbell` — on for ~15 s when the bell rings; also fires the
   `vdpconnect_doorbell` event (`{entry_id, caller}`) for automations.
-- `camera.door_camera` — JPEG snapshots from the local stream.
+- `button.answer_call` / `button.hang_up` — available while the bell rings / while a
+  call is active.
+- `camera.door_camera` — state `streaming` with a live view while someone is at the
+  door, otherwise the last picture.
 - `sensor.call_state` — `idle` / `ringing` / `active` / `ended`.
 - `sensor.last_doorbell`, `binary_sensor.sip_registered`, firmware/hardware
   diagnostics.
@@ -113,12 +116,21 @@ automation:
             image: "/api/camera_proxy/camera.door_camera"
 ```
 
-## Two-way audio (talk back)
+## Live view, listening and talking
 
-Answering a call (`vdpconnect.answer`) sets up two‑way G.711 audio and incoming
-H.264 video at the SIP layer. Piping that live into the HA browser needs a WebRTC
-bridge; the recommended path is [go2rtc](https://github.com/AlexxIT/go2rtc). A
-ready‑made go2rtc recipe is on the roadmap — contributions welcome.
+When the bell rings, open the camera: the live picture runs right away. Press
+**Answer call** to switch on the sound of the door, **Hang up** to end the call. An
+answered call is ended after 5 minutes at the latest.
+
+- Sound uses WebRTC through the go2rtc that is built into Home Assistant. The HLS
+  fallback shows the picture without sound.
+- To talk, enable the two-way audio preview feature under *Settings → System → Labs*
+  (recent Home Assistant versions). The camera's dialog then has a talk button. The
+  browser only allows the microphone over HTTPS.
+- The picture comes straight from the monitor on your LAN. The sound is part of the SIP
+  call and takes the route your SIP account uses, usually the vendor's server.
+- No sound? Enable debug logging for the integration. A few seconds after answering it
+  logs whether audio packets arrive from the monitor.
 
 ## Capturing your own frames
 
