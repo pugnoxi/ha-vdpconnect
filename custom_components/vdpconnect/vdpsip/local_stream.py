@@ -9,6 +9,10 @@ Observed exchange with a Mathfel monitor (Linphone 3.6.1 firmware):
 4. client -> monitor:25007 (and multicast): code 3 (start), monitor answers code 4
 5. client sends 4 zero bytes from :28080 to monitor:28080 every 0.5 s,
    monitor streams H.264 RTP to client:28080 and RTCP to client:28081
+
+The offer and the answer also name an audio port (ap). request_audio() asks for sound
+the same way step 5 asks for the picture: 4 zero bytes to the monitor's audio port.
+That is an assumption by analogy with the video, not something seen in an exchange.
 """
 
 from __future__ import annotations
@@ -107,6 +111,7 @@ class LocalStream:
         send_port: int = SEND_PORT,
         monitor_control_port: int = CONTROL_PORT,
         monitor_video_port: int | None = None,
+        monitor_audio_port: int | None = None,
         multicast: str | None = MULTICAST_GROUP,
         video_path: Path | None = None,
         logger: logging.Logger | None = None,
@@ -121,6 +126,7 @@ class LocalStream:
         self.send_port = send_port
         self.monitor_control_port = monitor_control_port
         self.monitor_video_port = monitor_video_port or video_port
+        self.monitor_audio_port = monitor_audio_port  # None: the port the monitor answers with
         self.multicast = multicast
         self.log = logger or _LOGGER
         self.on_message = on_message
@@ -133,6 +139,9 @@ class LocalStream:
         self._sender: asyncio.DatagramTransport | None = None
         self._rtcp: asyncio.DatagramTransport | None = None
         self._rtcp_sink = _Sink()
+        self._audio_rtcp: asyncio.DatagramTransport | None = None
+        self._audio_rtcp_sink = _Sink()
+        self._audio_target: tuple[str, int] | None = None
         self._waiters: dict[int, asyncio.Future] = {}
         self._keepalive: asyncio.Task | None = None
 
@@ -155,6 +164,12 @@ class LocalStream:
             await self.audio.bind(port_range=(self.audio_port, self.audio_port + 1))
         except OSError as err:
             self.log.debug("local audio port %s: %s", self.audio_port, err)
+            return
+        try:
+            self._audio_rtcp, _ = await loop.create_datagram_endpoint(
+                lambda: self._audio_rtcp_sink, local_addr=("0.0.0.0", self.audio_port + 1))
+        except OSError as err:
+            self.log.debug("local audio RTCP port %s: %s", self.audio_port + 1, err)
 
     def _on_message(self, msg: SwitchMessage, addr: tuple[str, int]) -> None:
         if self.on_message:
@@ -202,15 +217,45 @@ class LocalStream:
             self._keepalive = asyncio.ensure_future(self._keepalive_loop())
         return self.started
 
+    def request_audio(self) -> None:
+        """Ask for the door's sound from now on. Call it only once the call was answered."""
+        if self._audio_target is not None or self.audio.transport is None:
+            return
+        port = self.monitor_audio_port
+        if port is None:
+            answered = self.answer.params.get("ap", "") if self.answer else ""
+            port = int(answered) if answered.isdecimal() and 0 < int(answered) < 65536 else self.audio_port
+        self._audio_target = (self.monitor_ip, port)
+        self.audio.set_remote(self.monitor_ip, port, 0)
+        self.log.debug("asking the monitor for local audio on port %s", port)
+        self._ping_audio()
+
+    def _ping_audio(self) -> None:
+        if self._audio_target and self.audio.transport:
+            for _ in range(2):
+                self.audio.transport.sendto(b"\0\0\0\0", self._audio_target)
+
+    def talk(self, ulaw: bytes) -> None:
+        """Send microphone audio to where the monitor's local audio comes from."""
+        self.audio.queue_ulaw(ulaw)
+        self.audio.start()
+
     async def _keepalive_loop(self) -> None:
         while True:
             if self.video.transport:
                 for _ in range(2):
                     self.video.transport.sendto(b"\0\0\0\0", (self.monitor_ip, self.monitor_video_port))
+            self._ping_audio()
             await asyncio.sleep(0.5)
 
     def stats(self) -> str:
         return self.video.stats().replace("video:", "lokales Video:", 1) + f", RTCP rx {self._rtcp_sink.packets}"
+
+    def audio_stats(self) -> str:
+        """What arrived on the local audio port, for the log."""
+        asked = f"asked port {self._audio_target[1]}" if self._audio_target else "not asked"
+        return (f"LAN {self.audio.stats()}, not RTP {self.audio.packets_other}, "
+                f"RTCP rx {self._audio_rtcp_sink.packets}, {asked}")
 
     def close(self) -> None:
         if self._keepalive:
@@ -218,7 +263,7 @@ class LocalStream:
             self._keepalive = None
         self.video.close()
         self.audio.close()
-        for transport in (self._listen, self._sender, self._rtcp):
+        for transport in (self._listen, self._sender, self._rtcp, self._audio_rtcp):
             if transport:
                 transport.close()
-        self._listen = self._sender = self._rtcp = None
+        self._listen = self._sender = self._rtcp = self._audio_rtcp = None

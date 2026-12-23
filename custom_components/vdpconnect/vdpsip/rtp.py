@@ -202,6 +202,7 @@ class RtpStream(asyncio.DatagramProtocol):
         self.packets_rx = 0
         self.bytes_rx = 0
         self.packets_tx = 0
+        self.packets_other = 0  # received, but not RTP
         self.payload_types_rx: set[int] = set()
         self.first_rx: float | None = None
         self.rx_from: tuple[str, int] | None = None
@@ -258,6 +259,7 @@ class RtpStream(asyncio.DatagramProtocol):
     # --- receiving ---------------------------------------------------
     def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:  # type: ignore[override]
         if len(data) < 12 or data[0] >> 6 != 2:
+            self.packets_other += 1
             return
         if self.latch and self.remote != addr and not self._latched:
             self.log.debug("%s RTP latching to %s:%s (was %s)", self.kind, addr[0], addr[1], self.remote)

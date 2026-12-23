@@ -129,8 +129,11 @@ answered call is ended after 5 minutes at the latest.
   browser only allows the microphone over HTTPS.
 - The picture comes straight from the monitor on your LAN. The sound is part of the SIP
   call and takes the route your SIP account uses, usually the vendor's server.
-- No sound? Enable debug logging for the integration. A few seconds after answering it
-  logs whether audio packets arrive from the monitor.
+- After you answer, the integration also asks the monitor for its sound directly on your
+  LAN (experimental, not confirmed on a real monitor yet). It uses whichever path
+  delivers sound first and sends your microphone back the same way.
+- No sound? A few seconds after answering, the log says what arrived on both paths, SIP
+  and LAN. Please include that line in a bug report.
 
 ## Capturing your own frames
 

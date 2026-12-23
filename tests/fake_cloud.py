@@ -420,6 +420,8 @@ class FakeSwitchMonitor(asyncio.DatagramProtocol):
             self.reply(addr, 2, struct.pack("<H", len(body)) + body)
         elif msg.code == 3:
             self.reply(addr, 4, b"\0\0")
+            if self._task:
+                self._task.cancel()
             self._task = asyncio.ensure_future(self._stream((addr[0], self.vp)))
 
     async def _stream(self, addr) -> None:
