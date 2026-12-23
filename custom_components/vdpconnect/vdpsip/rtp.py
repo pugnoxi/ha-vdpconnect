@@ -77,6 +77,8 @@ class H264Writer:
 
     def __init__(self, path: Path | None = None) -> None:
         self.path = path
+        if path is not None:
+            path.parent.mkdir(parents=True, exist_ok=True)
         self._file = path.open("wb") if path else None
         self._fu: bytearray | None = None
         self.nal_counts: dict[int, int] = {}

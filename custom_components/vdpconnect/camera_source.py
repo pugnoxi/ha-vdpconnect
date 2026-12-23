@@ -102,27 +102,35 @@ class SwitchCamera:
         )
         try:
             await stream.open()
-            if not await stream.start(timeout=2.0):
-                self.log.debug("SWITCH stream did not start")
+            started = await stream.start(timeout=3.0)
+            self.log.debug(
+                "SWITCH start=%s (monitor=%s home_id=%s local=%s)",
+                started, self.monitor_ip, self.home_id, local_ip_for(self.monitor_ip),
+            )
+            if not started:
                 return None
-            # collect until a keyframe lands or ~3s pass
-            for _ in range(30):
+            # collect until a keyframe lands or ~4s pass
+            for _ in range(40):
                 await asyncio.sleep(0.1)
                 writer = stream.video.writer
-                if writer is not None and writer.has_keyframe():
+                if writer is not None and writer.has_keyframe:  # property, no ()
                     await asyncio.sleep(0.3)
                     break
         except OSError as err:
             self.log.debug("SWITCH pull failed: %s", err)
             return None
         finally:
-            with contextlib.suppress(Exception):
-                stream.close()
             writer = stream.video.writer
             if writer is not None:
+                self.log.debug(
+                    "SWITCH video: keyframe=%s nal_counts=%s bytes=%s",
+                    writer.has_keyframe, writer.nal_counts, writer.bytes_written,
+                )
                 with contextlib.suppress(Exception):
                     writer.close()
-        return out if out.exists() else None
+            with contextlib.suppress(Exception):
+                stream.close()
+        return out if (out.exists() and out.stat().st_size > 64) else None
 
     async def _to_jpeg(self, h264: Path) -> bytes | None:
         out = self.work_dir / "snapshot.jpg"
