@@ -17,8 +17,10 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
+from .camera_source import local_ip_for
 from .const import CALL_ACTIVE, CALL_ENDED, CALL_IDLE, CALL_RINGING
 from .vdpsip import Account, Call, SipUA
+from .vdpsip.local_stream import LocalStream
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -39,12 +41,16 @@ class SipManager:
         account: Account,
         *,
         media_dir: Path,
+        monitor_ip: str = "",
+        home_id: str = "",
         auto_early_media: bool = True,
         logger: logging.Logger | None = None,
     ) -> None:
         self.log = logger or _LOGGER
         self.account = account
         self.media_dir = media_dir
+        self.monitor_ip = monitor_ip
+        self.home_id = home_id
         self.auto_early_media = auto_early_media
         self.ua = SipUA(account, sdp_address="local", logger=self.log)
         self.ua.on_incoming_call = self._on_incoming
@@ -63,7 +69,9 @@ class SipManager:
         self.on_registration_change: Callable[[bool, str], None] | None = None
 
         self._video_path = media_dir / "door_video.h264"
+        self._switch_path = media_dir / "door_switch.h264"
         self._audio_path = media_dir / "door_audio.wav"
+        self._switch_task: asyncio.Task | None = None
 
     # --- lifecycle ----------------------------------------------------------
     async def start(self) -> None:
@@ -82,6 +90,10 @@ class SipManager:
     @property
     def video_path(self) -> Path:
         return self._video_path
+
+    @property
+    def switch_path(self) -> Path:
+        return self._switch_path
 
     @property
     def audio_path(self) -> Path:
@@ -110,10 +122,50 @@ class SipManager:
         # the moment the bell rings.
         if self.auto_early_media:
             asyncio.create_task(self._safe_early_media(call))
+        # While the call is active the monitor streams the door video over the
+        # local SWITCH protocol — capture it so the camera shows the door.
+        if self.monitor_ip and self.home_id:
+            if self._switch_task and not self._switch_task.done():
+                self._switch_task.cancel()
+            self._switch_task = asyncio.create_task(self._switch_capture(call))
 
     async def _safe_early_media(self, call: Call) -> None:
         with contextlib.suppress(Exception):
             await call.early_media()
+
+    async def _switch_capture(self, call: Call) -> None:
+        """Record the door video via SWITCH for as long as the call is alive."""
+        stream = LocalStream(
+            self.monitor_ip,
+            self.home_id,
+            local_ip=local_ip_for(self.monitor_ip),
+            video_path=self._switch_path,
+            logger=self.log,
+        )
+        try:
+            await stream.open()
+            await stream.offer(timeout=2.0)
+            started = await stream.start(timeout=3.0)
+            self.log.debug("doorbell SWITCH start=%s", started)
+            for _ in range(600):  # up to ~60 s, or until the call ends
+                if self.call is not call or call.ended.is_set():
+                    break
+                await asyncio.sleep(0.1)
+        except asyncio.CancelledError:
+            raise
+        except Exception as err:  # noqa: BLE001
+            self.log.debug("doorbell SWITCH failed: %s", err)
+        finally:
+            writer = stream.video.writer
+            if writer is not None:
+                self.log.debug(
+                    "doorbell SWITCH video: keyframe=%s bytes=%s",
+                    writer.has_keyframe, writer.bytes_written,
+                )
+                with contextlib.suppress(Exception):
+                    writer.close()
+            with contextlib.suppress(Exception):
+                stream.close()
 
     def _on_call_state(self, call: Call) -> None:
         if call is not self.call:

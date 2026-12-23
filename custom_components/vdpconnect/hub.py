@@ -96,17 +96,24 @@ class VdpHub:
                 port=int(data.get(CONF_SIP_PORT, 5060)),
                 domain=data.get(CONF_SIP_DOMAIN) or None,
             )
-            self.sip = SipManager(account, media_dir=media_dir, logger=_LOGGER)
+            self.sip = SipManager(
+                account,
+                media_dir=media_dir,
+                monitor_ip=self.host,
+                home_id=data.get(CONF_HOME_ID, ""),
+                logger=_LOGGER,
+            )
             self.sip.on_doorbell = self._on_doorbell
             self.sip.on_call_state = self._on_call_state
             self.sip.on_registration_change = self._on_registration
 
         if data.get(CONF_ENABLE_CAMERA) and data.get(CONF_HOME_ID):
+            paths = [self.sip.video_path, self.sip.switch_path] if self.sip else []
             self.camera = SwitchCamera(
                 monitor_ip=self.host,
                 home_id=data[CONF_HOME_ID],
                 work_dir=media_dir,
-                call_video_path=self.sip.video_path if self.sip else None,
+                call_video_paths=paths,
                 logger=_LOGGER,
             )
 

@@ -44,7 +44,7 @@ class SwitchCamera:
         home_id: str,
         work_dir: Path,
         *,
-        call_video_path: Path | None = None,
+        call_video_paths: list[Path] | None = None,
         ffmpeg_bin: str = "ffmpeg",
         min_interval: float = 2.0,
         logger: logging.Logger | None = None,
@@ -52,7 +52,7 @@ class SwitchCamera:
         self.monitor_ip = monitor_ip
         self.home_id = home_id
         self.work_dir = work_dir
-        self.call_video_path = call_video_path
+        self.call_video_paths = call_video_paths or []
         self.ffmpeg_bin = ffmpeg_bin
         self.min_interval = min_interval
         self.log = logger or _LOGGER
@@ -80,12 +80,16 @@ class SwitchCamera:
 
     async def _collect_h264(self) -> Path | None:
         """Prefer the active call's video; else pull a fresh SWITCH stream."""
-        if (
-            self.call_video_path
-            and self.call_video_path.exists()
-            and self.call_video_path.stat().st_size > 256
-        ):
-            return self.call_video_path
+        # Prefer the most recent recording captured during a call/doorbell.
+        best: Path | None = None
+        best_mtime = 0.0
+        for path in self.call_video_paths:
+            if path and path.exists() and path.stat().st_size > 256:
+                mtime = path.stat().st_mtime
+                if mtime > best_mtime:
+                    best_mtime, best = mtime, path
+        if best is not None:
+            return best
         return await self._pull_switch()
 
     async def _pull_switch(self) -> Path | None:
